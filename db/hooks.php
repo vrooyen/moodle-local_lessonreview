@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Version details.
+ * Hook callback registrations.
  *
  * @package    local_lessonreview
  * @copyright  2026 Marinda Faasen <faasenmarinda@gmail.com>

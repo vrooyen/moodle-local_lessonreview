@@ -22,10 +22,10 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-defined('MOODLE_INTERNAL') || die;
+defined('MOODLE_INTERNAL') || die();
 
-$plugin->version  = 2026111000;
-$plugin->release   = '1.0';
+$plugin->version   = 2026120902;
+$plugin->release   = '1.1.2';
 $plugin->maturity  = MATURITY_STABLE;
-$plugin->requires = 2026042000;
+$plugin->requires  = 2025041400; // Moodle 5.0.
 $plugin->component = 'local_lessonreview';

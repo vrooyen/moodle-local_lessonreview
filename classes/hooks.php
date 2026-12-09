@@ -14,147 +14,116 @@
 // You should have received a copy of the GNU General Public License
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
+namespace local_lessonreview;
+
+use core\hook\output\before_standard_head_html_generation;
+use local_lessonreview\local\review_access;
+
 /**
- * Version details.
+ * Hook callbacks for local_lessonreview.
  *
  * @package    local_lessonreview
  * @copyright  2026 Marinda Faasen <faasenmarinda@gmail.com>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-
-namespace local_lessonreview;
-
-defined('MOODLE_INTERNAL') || die();
-/**
-     * Hook callbacks for the local_lessonreview plugin.
-     * 
-     * This class contains the callback methods required to inject 
-     * custom UI elements into the Moodle core rendering pipeline.
-     */
-
 class hooks {
     /**
-         * Injects the lesson review button into the page.
-         * 
-         * Evaluates the current page context, lesson settings, and the student's 
-         * completion status to dynamically render historical attempt review buttons.
-         *
-         * @param \core\hook\output\before_standard_head_html_generation $hook The hook execution object.
-         * @return void
-         */
-    
-    public static function inject_review_button(\core\hook\output\before_standard_head_html_generation $hook) {
-        global $PAGE, $USER, $DB, $CFG;
+     * Adds "Review (Attempt n)" buttons to the lesson view page.
+     *
+     * Buttons are only added when review.php would accept them: review enabled,
+     * lesson accessible, completion met and no attempt in progress.
+     *
+     * @param before_standard_head_html_generation $hook The hook instance.
+     * @return void
+     */
+    public static function inject_review_button(before_standard_head_html_generation $hook): void {
+        global $PAGE, $USER, $DB;
 
-        if ($PAGE->pagetype === 'mod-lesson-view') {
-            
-            $cm = $PAGE->cm;
-            if (!$cm) { return; }
-            
-            $context = \context_module::instance($cm->id);
-            $course = $DB->get_record('course', ['id' => $cm->course]);
-            $lesson = $DB->get_record('lesson', ['id' => $cm->instance]);
-
-            if (empty($lesson->review)) { return; }
-
-            require_once($CFG->libdir . '/completionlib.php');
-            $completion = new \completion_info($course);
-            $iscompleted = false;
-
-            if ($completion->is_enabled($cm)) {
-                $cdata = $completion->get_data($cm, false, $USER->id);
-                $iscompleted = in_array($cdata->completionstate, [COMPLETION_COMPLETE, COMPLETION_COMPLETE_PASS]);
-            } else {
-                $hasgrade = $DB->record_exists('lesson_grades', ['lessonid' => $lesson->id, 'userid' => $USER->id]);
-                $hastimer = $DB->record_exists('lesson_timer', ['lessonid' => $lesson->id, 'userid' => $USER->id, 'completed' => 1]);
-                $hasbranch = $DB->record_exists('lesson_branch', ['lessonid' => $lesson->id, 'userid' => $USER->id]);
-                $iscompleted = $hasgrade || $hastimer || $hasbranch;
-            }
-
-            if (!$iscompleted || !has_capability('mod/lesson:view', $context)) {
-                return;
-            }
-
-            // 1. Calculate how many attempts the student has definitively finished
-            $grades_count = $DB->count_records('lesson_grades', ['lessonid' => $lesson->id, 'userid' => $USER->id]);
-            $timers_count = $DB->count_records('lesson_timer', ['lessonid' => $lesson->id, 'userid' => $USER->id, 'completed' => 1]);
-            $completed_count = max($grades_count, $timers_count);
-            
-            // Fallback: If it's a branching lesson with no grades/timers, but marked complete, they finished at least 1.
-            if ($completed_count == 0 && $iscompleted) { 
-                $completed_count = 1; 
-            }
-
-            // 2. Find all distinct retries started in the logs (0-indexed)
-            $retries_sql = "
-                SELECT DISTINCT retry FROM {lesson_attempts} WHERE lessonid = :lid1 AND userid = :uid1
-                UNION
-                SELECT DISTINCT retry FROM {lesson_branch} WHERE lessonid = :lid2 AND userid = :uid2
-                ORDER BY retry ASC
-            ";
-            
-            $retries = $DB->get_fieldset_sql($retries_sql, [
-                'lid1' => $lesson->id, 'uid1' => $USER->id,
-                'lid2' => $lesson->id, 'uid2' => $USER->id
-            ]);
-
-            if (empty($retries)) { $retries = [0]; }
-            
-            // 3. Check for an active, unfinished attempt
-            $max_retry = max($retries);
-            
-     // If the highest retry index is >= the number of completed attempts, they are busy taking it!
-        if ($max_retry >= $completed_count) {
-            $attemptnum = $max_retry + 1;
-            $logmessage = get_string('reviewactiveattempt', 'local_lessonreview', $attemptnum);
-            $PAGE->requires->js_amd_inline("console.info(" . json_encode($logmessage) . ");");
+        // Cheap checks first: this hook runs on every page of the site.
+        if ($PAGE->pagetype !== 'mod-lesson-view') {
             return;
         }
-            
-         
 
-            $string_review = get_string('review', 'local_lessonreview');
-            $buttons_js = "";
-
-            foreach ($retries as $retry) {
-                // Safety check to only render buttons for completed attempts
-                if ($retry < $completed_count) {
-                    $attemptnum = $retry + 1; 
-                    $url = new \moodle_url('/local/lessonreview/review.php', ['cmid' => $cm->id, 'retry' => $retry]);
-                    $btn_text = addslashes($string_review . " (Attempt " . $attemptnum . ")");
-                    
-                    $buttons_js .= "
-                        const btn{$retry} = document.createElement('a');
-                        btn{$retry}.href = '" . $url->out(false) . "';
-                        btn{$retry}.className = 'btn btn-primary btn-custom-lesson-review';
-                        btn{$retry}.style.marginRight = '10px';
-                        btn{$retry}.style.marginBottom = '10px';
-                        btn{$retry}.textContent = '{$btn_text}';
-                        btnContainer.appendChild(btn{$retry});
-                    ";
-                }
-            }
-            
-            if (empty($buttons_js)) {
-                return;
-            }
-            
-            $js = "
-            require([], function() {
-                const targetArea = document.querySelector('[role=\"main\"]') || document.querySelector('#region-main');
-                
-                if (targetArea && !document.querySelector('.btn-custom-lesson-review')) {
-                    const btnContainer = document.createElement('div');
-                    btnContainer.className = 'custom-lesson-review-container mt-4 mb-4 d-flex flex-wrap';
-                    
-                    $buttons_js
-                    
-                    targetArea.insertBefore(btnContainer, targetArea.firstChild);
-                }
-            });
-            ";
-            
-            $PAGE->requires->js_amd_inline($js);
+        // Read the magic property into a variable first: moodle_page has __get() but no
+        // __isset(), so empty($PAGE->cm) or isset($PAGE->cm) is always "empty".
+        $cm = $PAGE->cm;
+        if (!$cm || $cm->modname !== 'lesson') {
+            return;
         }
+        if (!isloggedin() || isguestuser()) {
+            return;
+        }
+        $lesson = $DB->get_record('lesson', ['id' => $cm->instance]);
+        // The "Allow student review" setting is stored in modattempts (the "review" field is
+        // "Provide option to try a question again").
+        if (!$lesson || empty($lesson->modattempts)) {
+            return;
+        }
+
+        $context = \context_module::instance($cm->id);
+        if (!has_capability('mod/lesson:view', $context)) {
+            return;
+        }
+
+        $access = new review_access($cm, get_course($cm->course), $lesson, $USER->id);
+        if (!$access->is_completed()) {
+            return;
+        }
+
+        // Core view.php also prints a page header for "closed", password and
+        // dependency screens, so do not add buttons there.
+        if ($access->has_lesson_restriction()) {
+            return;
+        }
+
+        $active = $access->get_active_retry();
+        if ($active !== null) {
+            $message = get_string('reviewactiveattempt', 'local_lessonreview', $active + 1);
+            $PAGE->requires->js_amd_inline('console.info(' . self::js_value($message) . ');');
+            return;
+        }
+
+        $buttons = [];
+        foreach ($access->get_reviewable_retries() as $retry) {
+            $url = new \moodle_url('/local/lessonreview/review.php', ['cmid' => $cm->id, 'retry' => $retry]);
+            $buttons[] = [
+                'url' => $url->out(false),
+                'label' => get_string('reviewattempt', 'local_lessonreview', $retry + 1),
+            ];
+        }
+        if (empty($buttons)) {
+            return;
+        }
+
+        // All dynamic values go through json_encode, never string concatenation.
+        $js = "
+            (function(buttons) {
+                var target = document.querySelector('[role=\"main\"]') || document.querySelector('#region-main');
+                if (!target || document.querySelector('.custom-lesson-review-container')) {
+                    return;
+                }
+                var container = document.createElement('div');
+                container.className = 'custom-lesson-review-container mt-4 mb-4 d-flex flex-wrap';
+                buttons.forEach(function(button) {
+                    var link = document.createElement('a');
+                    link.href = button.url;
+                    link.className = 'btn btn-primary btn-custom-lesson-review me-2 mb-2';
+                    link.textContent = button.label;
+                    container.appendChild(link);
+                });
+                target.insertBefore(container, target.firstChild);
+            })(" . self::js_value($buttons) . ");";
+
+        $PAGE->requires->js_amd_inline($js);
+    }
+
+    /**
+     * Encode a value for safe embedding inside an inline script block.
+     *
+     * @param mixed $value
+     * @return string
+     */
+    protected static function js_value($value): string {
+        return json_encode($value, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE);
     }
 }
